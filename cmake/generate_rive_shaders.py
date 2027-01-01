@@ -126,7 +126,7 @@ def repair_glsl_token_boundaries(out_dir: Path) -> None:
 
 def minify(source_dir: Path, out_dir: Path, ply_path: Path) -> None:
     inputs = []
-    for pattern in ("*.glsl", "*.vert", "*.frag"):
+    for pattern in ("*.glsl", "*.vert", "*.frag", "*.comp"):
         inputs.extend(sorted(source_dir.glob(pattern)))
 
     command = [
@@ -147,8 +147,19 @@ def compile_d3d(source_dir: Path, out_dir: Path, fxc: Path) -> None:
     out_d3d = out_dir / "d3d"
     out_d3d.mkdir(parents=True, exist_ok=True)
 
+    compute_tessellation = (source_dir / "tessellate.comp").is_file()
     for shader in sorted(d3d_dir.glob("*.hlsl")):
         base = shader.stem
+        if base == "tessellate" and compute_tessellation:
+            run([
+                str(fxc),
+                "/D", "COMPUTE",
+                "/I", str(out_dir),
+                "/T", "cs_5_0",
+                "/Fh", str(out_d3d / "tessellate.comp.h"),
+                str(shader),
+            ])
+            continue
         run([
             str(fxc),
             "/D", "VERTEX",
@@ -194,6 +205,15 @@ def compile_d3d(source_dir: Path, out_dir: Path, fxc: Path) -> None:
         "/Fh", str(out_d3d / "root.sig.h"),
         str(d3d_dir / "root.sig"),
     ])
+    if compute_tessellation:
+        run([
+            str(fxc),
+            "/I", str(out_dir),
+            "/T", "rootsig_1_1",
+            "/E", "TESS_COMPUTE_ROOT_SIG",
+            "/Fh", str(out_d3d / "tess_compute_root.sig.h"),
+            str(d3d_dir / "root.sig"),
+        ])
 
 
 def spirv_stage(output_type: str) -> str:
@@ -202,9 +222,9 @@ def spirv_stage(output_type: str) -> str:
 
 def should_compile_spirv(input_path: Path, output_type: str) -> bool:
     stage = spirv_stage(output_type)
-    if stage == "vert":
-        return input_path.suffix != ".frag"
-    return input_path.suffix != ".vert"
+    return input_path.suffix == f".{stage}" or (
+        input_path.suffix == ".main" and stage in ("vert", "frag")
+    )
 
 
 def spirv_output_basename(input_path: Path, output_type: str) -> str:
@@ -225,7 +245,10 @@ def is_clockwise_input(input_path: Path) -> bool:
 
 def spirv_compile_defines(input_path: Path, output_type: str) -> list[str]:
     defines = ["-DTARGET_VULKAN", "-DTARGET_SPIRV"]
-    if spirv_stage(output_type) == "vert":
+    stage = spirv_stage(output_type)
+    if stage == "comp":
+        defines.append("-DCOMPUTE")
+    elif stage == "vert":
         defines.append("-DVERTEX")
     else:
         defines.append("-DFRAGMENT")
@@ -238,11 +261,13 @@ def spirv_compile_defines(input_path: Path, output_type: str) -> list[str]:
         defines.append("-DFIXED_FUNCTION_COLOR_OUTPUT")
     elif output_type == "noclipdistance_vert":
         defines.append("-DDISABLE_CLIP_DISTANCE_FOR_UBERSHADERS")
+    elif output_type == "msaa_frag":
+        defines.append("-DMSAA_DST_COLOR")
     return defines
 
 
 def spirv_opt_params(input_path: Path, output_type: str) -> list[str]:
-    if spirv_stage(output_type) == "vert":
+    if spirv_stage(output_type) in ("vert", "comp"):
         return ["-O"]
     if is_atomic_input(input_path):
         return SPIRV_ATOMIC_FRAG_OPT_PARAMS
@@ -298,6 +323,11 @@ def compile_spirv(source_dir: Path,
     standard_inputs = sorted(spirv_dir.glob("*.main"))
     standard_inputs += sorted(spirv_dir.glob("*.vert"))
     standard_inputs += sorted(spirv_dir.glob("*.frag"))
+    compute_inputs = sorted(spirv_dir.glob("*.comp"))
+    if spirv_dir / "tessellate.comp" in compute_inputs:
+        standard_inputs = [
+            path for path in standard_inputs if path.name != "tessellate.main"
+        ]
     fixedcolor_frag_inputs = makefile_input_list(
         source_dir,
         "SPIRV_FIXEDCOLOR_FRAG_INPUTS",
@@ -308,6 +338,12 @@ def compile_spirv(source_dir: Path,
         "SPIRV_DRAW_MSAA_INPUTS",
         SPIRV_DRAW_MSAA_INPUTS,
     )
+    clockwise_inputs = makefile_input_list(source_dir, "SPIRV_CLOCKWISE_INPUTS", [])
+    atomic_inputs = makefile_input_list(source_dir, "SPIRV_DRAW_ATOMIC_INPUTS", [])
+    if clockwise_inputs or atomic_inputs:
+        fixedcolor_frag_inputs = clockwise_inputs + atomic_inputs
+    fixedcolor_frag_inputs = list(dict.fromkeys(fixedcolor_frag_inputs + draw_msaa_inputs))
+    msaa_dst_read_inputs = makefile_input_list(source_dir, "SPIRV_DRAW_MSAA_DST_READ_INPUTS", [])
 
     def compile_variants(input_paths: list[Path], output_types: list[str]) -> None:
         for output_type in output_types:
@@ -356,6 +392,7 @@ def compile_spirv(source_dir: Path,
                 unoptimized_output.unlink(missing_ok=True)
 
     compile_variants(standard_inputs, ["vert", "frag"])
+    compile_variants(compute_inputs, ["comp"])
     compile_variants(
         [spirv_dir / name for name in fixedcolor_frag_inputs],
         ["fixedcolor_frag"],
@@ -364,6 +401,7 @@ def compile_spirv(source_dir: Path,
         [spirv_dir / name for name in draw_msaa_inputs],
         ["noclipdistance_vert"],
     )
+    compile_variants([spirv_dir / name for name in msaa_dst_read_inputs], ["msaa_frag"])
 
 
 def ensure_metal_toolchain() -> None:

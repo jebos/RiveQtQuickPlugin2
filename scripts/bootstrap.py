@@ -21,13 +21,15 @@ RIVE_RUNTIME_ENV = "RIVEQT_RIVE_RUNTIME_REV"
 
 PREMAKE_DEPENDENCY_SPECS = [
   {
-    "premake": "dependencies/premake5_harfbuzz_v2.lua",
+    "premake": "dependencies/premake5_harfbuzz.lua",
+    "legacy_premake": "dependencies/premake5_harfbuzz_v2.lua",
     "variable": "harfbuzz",
     "path": "3rdparty/harfbuzz",
     "check": "src/harfbuzz.cc",
   },
   {
-    "premake": "dependencies/premake5_sheenbidi_v2.lua",
+    "premake": "dependencies/premake5_sheenbidi.lua",
+    "legacy_premake": "dependencies/premake5_sheenbidi_v2.lua",
     "variable": "sheenbidi",
     "path": "3rdparty/SheenBidi",
     "check": [
@@ -43,7 +45,8 @@ PREMAKE_DEPENDENCY_SPECS = [
     "check": "yoga/Yoga.h",
   },
   {
-    "premake": "dependencies/premake5_miniaudio_v2.lua",
+    "premake": "dependencies/premake5_miniaudio.lua",
+    "legacy_premake": "dependencies/premake5_miniaudio_v2.lua",
     "variable": "miniaudio",
     "path": "3rdparty/miniaudio",
     "check": "miniaudio.c",
@@ -157,10 +160,13 @@ def gather_rive_dependencies(rive_cpp_dir: Path) -> list[dict[str, object]]:
         "check": spec["check"],
       })
       continue
+    premake_path = str(spec["premake"])
+    if "legacy_premake" in spec and not (rive_cpp_dir / premake_path).is_file():
+      premake_path = str(spec["legacy_premake"])
     entries.append(
       parse_premake_dependency(
         rive_cpp_dir,
-        str(spec["premake"]),
+        premake_path,
         str(spec["variable"]),
         str(spec["path"]),
         spec["check"],
